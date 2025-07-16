@@ -1,0 +1,5 @@
+8.Classify_data/IgA.txt filter=lfs diff=lfs merge=lfs -text
+1.Extract_features/ReAddClone.model2.SHM.zip filter=lfs diff=lfs merge=lfs -text
+4.Predict/BCR-Donor10-Pre_VAX1_IgA_RF_76.zip filter=lfs diff=lfs merge=lfs -text
+5.Fusion/BCR-Donor10-Pre_VAX1_IgA_RF_76.zip filter=lfs diff=lfs merge=lfs -text
+*.zip filter=lfs diff=lfs merge=lfs -text
