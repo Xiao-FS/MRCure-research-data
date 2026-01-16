@@ -67,6 +67,8 @@ def get_two_se_cross_features(all_train: pd.DataFrame, xtest: pd.DataFrame) -> p
 
         feature_names = enc.get_feature_names(one_hot_cols)
         feature_names = [name.replace('x0', '').replace('_base', '') for name in feature_names]
+        feature_names = [name.replace('ref_mut__', '') for name in feature_names]
+        feature_names = [name.replace('*', '>') for name in feature_names]
         return pd.DataFrame(test_one_hot, columns=feature_names)
     except Exception as e:
         raise ValueError(f"Error in generating cross-features: {str(e)}")
@@ -130,3 +132,4 @@ if __name__ == '__main__':
     #outdir = '/share/home/xiaofanshu/project/zebrafish_mut_machine_l/231206_human_retain'
     #isotype = 'IgA'
     #main(samplename, outdir, isotype)
+
