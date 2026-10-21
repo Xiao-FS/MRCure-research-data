@@ -1,17 +1,18 @@
-#numpy==1.21.0 pandas==1.3.0#
-import csv
 import os
-import math
-import pandas as pd
-import numpy as np
 import random
-from collections import Counter
-from sklearn.preprocessing import StandardScaler
-from typing import Dict, List, Tuple, Union
+import sys
+from typing import Dict, List, Tuple
 
-nt = ['A', 'C', 'G', 'T']
+import numpy as np
+import pandas as pd
 
-DD = {
+RANDOM_SEED = 2046
+TEST_RATIO = 0.2
+DEFAULT_FEATURE_DIR = 'featuresCreation'
+
+BASES: Tuple[str, ...] = ('A', 'C', 'G', 'T')
+
+DINUC_3D_PARAMS: Dict[str, List[float]] = {
     'AA': [0.026, 0.038, 0.020, 1.69, 2.26, 7.65], 'AT': [0.033, 0.036, 0.022, 1.03, 3.83, 9.07],
     'AC': [0.036, 0.038, 0.023, 1.32, 3.03, 8.93], 'AG': [0.031, 0.037, 0.019, 1.46, 2.03, 7.08],
     'TT': [0.026, 0.038, 0.020, 1.69, 2.26, 7.65], 'TA': [0.017, 0.018, 0.016, 0.72, 1.20, 6.23],
@@ -19,13 +20,35 @@ DD = {
     'CC': [0.026, 0.042, 0.019, 1.43, 1.65, 8.04], 'CA': [0.016, 0.025, 0.017, 1.07, 1.78, 6.38],
     'CG': [0.014, 0.026, 0.016, 1.08, 2.00, 6.23], 'CT': [0.031, 0.037, 0.019, 1.46, 2.03, 7.08],
     'GG': [0.026, 0.042, 0.019, 1.43, 1.65, 8.04], 'GA': [0.025, 0.038, 0.020, 1.32, 1.93, 8.56],
-    'GC': [0.025, 0.036, 0.026, 1.20, 2.61, 9.53], 'GT': [0.036, 0.038, 0.023, 1.32, 3.03, 8.93]
+    'GC': [0.025, 0.036, 0.026, 1.20, 2.61, 9.53], 'GT': [0.036, 0.038, 0.023, 1.32, 3.03, 8.93],
 }
 
+STRUCTURAL_FEATURES: Tuple[str, ...] = ("twist", "tilt", "roll", "shift", "slide", "rise")
+
+RAW_COLUMNS: List[str] = [
+    'read_id', 'vallele', 'ref_base', 'mut_base', 'ref_pos', 'query_pos_f',
+    'query_pos_r', 'query_pos_rate', 'FR1-FR3_len', 'Region', 'mut_base_quality',
+    'up_down_base', 'FR1-FR3_SHM', 'FR1-FR3_SHM_rate', 'up_down_SHM', 'Flag',
+    'ref_base_f1', 'ref_base_r1', 'PosType', 'MutType', 'ref_segment',
+]
+
+DEDUP_ID_COLUMNS: List[str] = [c for c in RAW_COLUMNS if c != 'read_id']
+DEDUP_ID_FLAG_COLUMNS: List[str] = [c for c in RAW_COLUMNS if c not in ('read_id', 'Flag')]
+
+BASE_LOC_COLUMNS: List[str] = [f'base_loc_{i}' for i in range(-4, 5) if i != 0]
+
+DINUC_3D_COLUMNS: List[str] = [
+    f"{feat}_loc_{a}{b}"
+    for a, b in zip(range(-4, 4), range(-3, 5))
+    for feat in STRUCTURAL_FEATURES
+]
+
+HOMOPOLYMER_DINUCS: Tuple[str, ...] = ('GG', 'TT', 'CC', 'AA')
+
+
 def reduce_mem_usage(df: pd.DataFrame, verbose: bool = True) -> pd.DataFrame:
-    """Optimize memory usage by converting numeric columns to smaller dtypes."""
     numerics = ['int16', 'int32', 'int64', 'float16', 'float32', 'float64']
-    start_mem = df.memory_usage().sum() / 1024**2
+    start_mem = df.memory_usage().sum() / 1024 ** 2
     for col in df.columns:
         col_type = df[col].dtypes
         if col_type in numerics:
@@ -47,214 +70,136 @@ def reduce_mem_usage(df: pd.DataFrame, verbose: bool = True) -> pd.DataFrame:
                     df[col] = df[col].astype(np.float32)
                 else:
                     df[col] = df[col].astype(np.float64)
-    end_mem = df.memory_usage().sum() / 1024**2
+    end_mem = df.memory_usage().sum() / 1024 ** 2
     if verbose:
         print(f'Mem. usage decreased to {end_mem:.2f} Mb ({100 * (start_mem - end_mem) / start_mem:.1f}% reduction)')
     return df
 
-def get_string(seq: str, index: int) -> List[str]:
-    """Extract dinucleotides from a sequence starting at the given index."""
-    return [seq[i:i+2] for i in range(index, len(seq)-1)]
 
-def map_value(LL: List[str], DD: Dict[str, List[float]]) -> List[List[float]]:
-    """Map dinucleotides to their feature values from the DD dictionary."""
-    return [DD[rec] for rec in LL]
+def extract_position_bases(segments: pd.Series) -> pd.DataFrame:
+    records = segments.apply(list)
+    base_df = pd.DataFrame(records.tolist(),
+                           columns=[f'base_loc_{i}' for i in range(-4, 5)],
+                           index=segments.index)
+    return base_df.drop(columns=["base_loc_0"])
 
-def posi_base(input_data: pd.DataFrame) -> pd.DataFrame:
-    """Extract 8 bases (excluding position 0) from a 9-base segment."""
-    data_base = pd.DataFrame(input_data['segment'].str.split("", 9, expand=True)).iloc[:, 1:10]
-    list_name = [f'base_loc_{i}' for i in range(-4, 5)]
-    data_base.columns = list_name
-    data_base.drop(columns=["base_loc_0"], inplace=True)
-    return data_base
 
-def get_3d_data(input_data: pd.DataFrame) -> pd.DataFrame:
-    """Generate 3D structural features for dinucleotides in the segment."""
-    column_names_3D = []
-    for i in range(-5, 3):
-        temp = [str(i+1), str(i+2)]
-        temp_name = "".join(temp)
-        for feat in ["twist", "tilt", "roll", "shift", "slide", "rise"]:
-            column_names_3D.append(f"{feat}_loc_{temp_name}")
+def encode_3d_structure(segments: pd.Series) -> pd.DataFrame:
+    def encode(seq: str) -> np.ndarray:
+        dinucs = [seq[i:i + 2] for i in range(len(seq) - 1)]
+        return np.array([DINUC_3D_PARAMS[d] for d in dinucs]).reshape(-1)
 
-    input_data['0_start'] = input_data['segment'].apply(lambda x: get_string(x, 0))
-    input_data['value'] = input_data['0_start'].apply(lambda x: map_value(x, DD))
-    input_data['feat'] = input_data['value'].apply(lambda x: np.array(x).reshape(1, -1))
-    mytest = np.array(list(input_data['feat'])).flatten().reshape([-1, 48])
-    data_3d_c = pd.DataFrame(mytest, columns=column_names_3D)
-    return data_3d_c
+    matrix = np.vstack(segments.apply(encode).to_numpy())
+    return pd.DataFrame(matrix, columns=DINUC_3D_COLUMNS, index=segments.index)
 
-def get_9bases_content(tempdata: pd.DataFrame) -> pd.DataFrame:
-    """Count A, C, G, T, and CG in 9-base segments."""
-    mytrain = np.zeros([len(tempdata), 4])
-    for ind_, row in tempdata.iterrows():
-        cont = Counter('ACGT' + row['segment'])
-        mytrain[ind_, :] = np.array(list(cont.values())) - 1
-    mytrain = np.hstack((mytrain, (mytrain[:, 1] + mytrain[:, 2]).reshape([-1, 1])))
-    column_names_count = ["num_baseA_loc_-4to4", "num_baseC_loc_-4to4", "num_baseG_loc_-4to4",
-                         "num_baseT_loc_-4to4", "num_baseCG_loc_-4to4"]
-    return pd.DataFrame(mytrain, columns=column_names_count)
 
-def get_5bases_content(tempdata: pd.DataFrame) -> pd.DataFrame:
-    """Count A, C, G, T, and CG in 5-base segments (positions -2 to 2)."""
-    mytrain = np.zeros([len(tempdata), 4])
-    for ind_, row in tempdata.iterrows():
-        cont = Counter('ACGT' + row['segment'][2:7])
-        mytrain[ind_, :] = np.array(list(cont.values())) - 1
-    mytrain = np.hstack((mytrain, (mytrain[:, 1] + mytrain[:, 2]).reshape([-1, 1])))
-    column_names_count = ["num_baseA_loc_-2to2", "num_baseC_loc_-2to2", "num_baseG_loc_-2to2",
-                         "num_baseT_loc_-2to2", "num_baseCG_loc_-2to2"]
-    return pd.DataFrame(mytrain, columns=column_names_count)
+def count_base_composition(segments: pd.Series, loc_label: str) -> pd.DataFrame:
+    counts = np.column_stack([segments.str.count(b) for b in BASES]).astype(np.float64)
+    cg_total = counts[:, [1, 2]].sum(axis=1, keepdims=True)
+    counts = np.hstack([counts, cg_total])
+    column_names = [f"num_base{b}_loc_{loc_label}" for b in BASES]
+    column_names.append(f"num_baseCG_loc_{loc_label}")
+    return pd.DataFrame(counts, columns=column_names, index=segments.index)
 
-def get_3bases_content(tempdata: pd.DataFrame) -> pd.DataFrame:
-    """Count A, C, G, T, and CG in 3-base segments (positions -1 to 1)."""
-    mytrain = np.zeros([len(tempdata), 4])
-    for ind_, row in tempdata.iterrows():
-        cont = Counter('ACGT' + row['segment'][3:6])
-        mytrain[ind_, :] = np.array(list(cont.values())) - 1
-    mytrain = np.hstack((mytrain, (mytrain[:, 1] + mytrain[:, 2]).reshape([-1, 1])))
-    column_names_count = ["num_baseA_loc_-1to1", "num_baseC_loc_-1to1", "num_baseG_loc_-1to1",
-                         "num_baseT_loc_-1to1", "num_baseCG_loc_-1to1"]
-    return pd.DataFrame(mytrain, columns=column_names_count)
 
-def add_ggttccaa_columns(df: pd.DataFrame, prefix: str, colnames: str) -> pd.DataFrame:
-    """Add binary columns for GG, TT, CC, AA in positions 3-4."""
-    gg_col = pd.Series([0] * len(df), name=f'{prefix}_GG')
-    tt_col = pd.Series([0] * len(df), name=f'{prefix}_TT')
-    cc_col = pd.Series([0] * len(df), name=f'{prefix}_CC')
-    aa_col = pd.Series([0] * len(df), name=f'{prefix}_AA')
+def add_homopolymer_dinuc_flags(df: pd.DataFrame, prefix: str, column: str) -> pd.DataFrame:
+    dinuc = df[column].str[2:4]
+    flags = {f'{prefix}_{nn}': (dinuc == nn).astype(np.int64) for nn in HOMOPOLYMER_DINUCS}
+    return pd.DataFrame(flags, index=df.index)
 
-    for idx, row in df.iterrows():
-        base_3_4 = row[colnames][2:4]
-        if base_3_4 == 'GG':
-            gg_col[idx] = 1
-        elif base_3_4 == 'TT':
-            tt_col[idx] = 1
-        elif base_3_4 == 'CC':
-            cc_col[idx] = 1
-        elif base_3_4 == 'AA':
-            aa_col[idx] = 1
 
-    return pd.concat([gg_col, tt_col, cc_col, aa_col], axis=1)
+def load_raw_data(samplename: str, file_name: str, datadir: str, isotype: str) -> pd.DataFrame:
+    input_path = os.path.join(datadir, samplename, f'Raw_{isotype}', file_name)
+    if not os.path.exists(input_path):
+        raise FileNotFoundError(f"Input file not found: {input_path}")
 
-def produce_raw_data(samplename: str, file_name: str, datadir: str, outdir: str, isotype: str) -> pd.DataFrame:
-    """Load and preprocess raw data, removing duplicates and invalid entries."""
-    old_columns = ['read_id', 'vallele', 'ref_base', 'mut_base', 'ref_pos', 'query_pos_f',
-                   'query_pos_r', 'query_pos_rate', 'FR1-FR3_len', 'Region', 'mut_base_quality',
-                   'up_down_base', 'FR1-FR3_SHM', 'FR1-FR3_SHM_rate', 'up_down_SHM', 'Flag',
-                   'ref_base_f1', 'ref_base_r1', 'PosType', 'MutType', 'ref_segment']
-    try:
-        alldata = pd.read_csv(f'{datadir}/{samplename}/Raw_{isotype}/{file_name}', sep='\t', usecols=old_columns)
-    except FileNotFoundError:
-        raise FileNotFoundError(f"Input file not found: {datadir}/{samplename}/Raw_{isotype}/{file_name}")
+    data = pd.read_csv(input_path, sep='\t', usecols=RAW_COLUMNS)
+    data = data.loc[data['query_pos_f'] > 24].reset_index(drop=True)
+    data = data.loc[~data['up_down_base'].str.contains("N")]
+    data = data.drop_duplicates(subset=DEDUP_ID_COLUMNS, keep='first')
+    data = data.drop_duplicates(subset=DEDUP_ID_FLAG_COLUMNS, keep=False)
+    return data.reset_index(drop=True)
 
-    alldata = alldata.loc[alldata.query_pos_f > 24].reset_index(drop=True)
-    alldata = alldata.loc[~alldata['up_down_base'].str.contains("N")]
-    remove_read = list(set(old_columns) - set(['read_id']))
-    remove_read_flag = list(set(old_columns) - set(['read_id', 'Flag']))
 
-    alldata.drop_duplicates(subset=remove_read, keep='first', inplace=True)
-    alldata.drop_duplicates(subset=remove_read_flag, keep=False, inplace=True)
-    return alldata.reset_index(drop=True)
+def build_feature_table(raw: pd.DataFrame) -> pd.DataFrame:
+    engineered = pd.concat([
+        extract_position_bases(raw['segment']),
+        encode_3d_structure(raw['segment']),
+        count_base_composition(raw['segment'], '-4to4'),
+        count_base_composition(raw['segment'].str[2:7], '-2to2'),
+        count_base_composition(raw['segment'].str[3:6], '-1to1'),
+        add_homopolymer_dinuc_flags(raw, 'ref', 'ref_segment'),
+        add_homopolymer_dinuc_flags(raw, 'mut', 'segment'),
+    ], axis=1)
 
-def create_features(train_raw: pd.DataFrame) -> pd.DataFrame:
-    """Generate features from raw data, including base positions, 3D features, and nucleotide counts."""
-    train = train_raw.copy()
-    train_base = posi_base(train)
-    train_3d_c = get_3d_data(train)
-    train_acgt_count_9 = get_9bases_content(train)
-    train_acgt_count_5 = get_5bases_content(train)
-    train_acgt_count_3 = get_3bases_content(train)
-    train_ref_ggttccaa = add_ggttccaa_columns(train, 'ref', 'ref_segment')
-    train_mut_ggttccaa = add_ggttccaa_columns(train, 'mut', 'segment')
+    raw_features = raw.drop(columns=["read_id", "vallele", 'segment', 'ref_segment']).copy()
+    combined = pd.concat([engineered, raw_features], axis=1)
 
-    add_train = pd.concat([train_base, train_3d_c, train_acgt_count_9, train_acgt_count_5,
-                           train_acgt_count_3, train_ref_ggttccaa, train_mut_ggttccaa], axis=1)
-    train_raw_features = train_raw.drop(columns=["read_id", "vallele", 'segment', 'ref_segment']).copy()
-    all_train = pd.concat([add_train, train_raw_features], axis=1)
+    combined = reduce_mem_usage(combined, verbose=True)
+    combined = combined[sorted(combined.columns)]
+    print('all_raw_data', combined.shape)
+    return combined
 
-    all_train2 = reduce_mem_usage(all_train, verbose=True)
-    new_columns = sorted(list(all_train2.columns))
-    all_train2 = all_train2[new_columns]
-    print('all_raw_data', all_train2.shape)
-    return all_train2
 
-def get_iden_num_flag_mix(alldata: pd.DataFrame) -> Tuple[pd.DataFrame, pd.DataFrame]:
-    """Split data into balanced train and test sets based on Flag values."""
-    data_neg = alldata.loc[alldata['Flag'] == 0]
-    data_posi = alldata.loc[alldata['Flag'] == 1]
-    
-    if len(data_posi) >= len(data_neg):
-        num_posi = list(range(len(data_posi)))
-        random.seed(2046)
-        random.shuffle(num_posi)
-        num_posi = num_posi[:len(data_neg)]
-        data_posi = data_posi.iloc[num_posi, :]
+def _downsample(df: pd.DataFrame, target_size: int, seed: int = RANDOM_SEED) -> pd.DataFrame:
+    indices = list(range(len(df)))
+    random.seed(seed)
+    random.shuffle(indices)
+    return df.iloc[indices[:target_size], :]
+
+
+def balanced_train_test_split(data: pd.DataFrame,
+                              seed: int = RANDOM_SEED,
+                              test_ratio: float = TEST_RATIO
+                              ) -> Tuple[pd.DataFrame, pd.DataFrame]:
+    negatives = data.loc[data['Flag'] == 0]
+    positives = data.loc[data['Flag'] == 1]
+
+    if len(positives) >= len(negatives):
+        positives = _downsample(positives, len(negatives), seed)
     else:
-        num_neg = list(range(len(data_neg)))
-        random.seed(2046)
-        random.shuffle(num_neg)
-        num_neg = num_neg[:len(data_posi)]
-        data_neg = data_neg.iloc[num_neg, :]
+        negatives = _downsample(negatives, len(positives), seed)
 
-    num_test = list(range(len(data_posi)))
-    random.seed(2046)
-    random.shuffle(num_test)
-    print(len(data_posi))
-    test_posi = data_posi.iloc[num_test[:int(len(data_posi) * 0.2)]]
-    train_posi = data_posi.iloc[num_test[int(len(data_posi) * 0.2):]]
-    test_neg = data_neg.iloc[num_test[:int(len(data_neg) * 0.2)]]
-    train_neg = data_neg.iloc[num_test[int(len(data_neg) * 0.2):]]
+    order = list(range(len(positives)))
+    random.seed(seed)
+    random.shuffle(order)
+    print(len(positives))
 
-    train = pd.concat([train_posi, train_neg])
-    test = pd.concat([test_posi, test_neg])
+    n_test = int(len(positives) * test_ratio)
+    test_idx, train_idx = order[:n_test], order[n_test:]
+
+    train = pd.concat([positives.iloc[train_idx], negatives.iloc[train_idx]])
+    test = pd.concat([positives.iloc[test_idx], negatives.iloc[test_idx]])
     return train, test
 
-def main(samplename: str, file_name: str, datadir: str, outdir: str, isotype: str) -> None:
-    """Main function to process data and generate feature files."""
-    try:
-        all_data = produce_raw_data(samplename, file_name, datadir, outdir, isotype)
-        print(all_data.shape)
-        
-        all_data.rename(columns={'up_down_base': 'segment', 'up_down_SHM': 'segment_SHM'}, inplace=True)
-        all_non_oe = create_features(all_data)
-        
-        all_columns = list(all_non_oe.columns)
-        remove_flag_columns = list(set(all_columns) - set(['Flag']))
-        
-        all_non_oe.drop_duplicates(subset=all_columns, keep='first', inplace=True)
-        print('all_non_oe', all_non_oe.shape)
-        all_non_oe.drop_duplicates(subset=remove_flag_columns, keep=False, inplace=True)
-        print('all_non_oe', all_non_oe.shape)
-        all_non_oe = all_non_oe.reset_index(drop=True)
-        
-        train, test = get_iden_num_flag_mix(all_non_oe)
-        xtrain = train.reset_index(drop=True)
-        xtest = test.reset_index(drop=True)
-        
-        output_dir = f'{outdir}/{samplename}/{isotype}/{new_features}'
-        xtrain.to_csv(f'{output_dir}/Xtrain_CreateFeatures.csv', sep="\t", index=False)
-        xtest.to_csv(f'{output_dir}/Xtest_CreateFeatures.csv', sep="\t", index=False)
-    except Exception as e:
-        raise RuntimeError(f"Error in main function: {str(e)}")
+
+def main(samplename: str, file_name: str, datadir: str, outdir: str, isotype: str,
+         feature_dir: str = DEFAULT_FEATURE_DIR) -> None:
+    all_data = load_raw_data(samplename, file_name, datadir, isotype)
+    print(all_data.shape)
+
+    all_data = all_data.rename(columns={'up_down_base': 'segment', 'up_down_SHM': 'segment_SHM'})
+    features = build_feature_table(all_data)
+
+    features = features.drop_duplicates(subset=list(features.columns), keep='first')
+    print('all_non_oe', features.shape)
+    no_flag_columns = [c for c in features.columns if c != 'Flag']
+    features = features.drop_duplicates(subset=no_flag_columns, keep=False)
+    print('all_non_oe', features.shape)
+    features = features.reset_index(drop=True)
+
+    train, test = balanced_train_test_split(features)
+    xtrain = train.reset_index(drop=True)
+    xtest = test.reset_index(drop=True)
+
+    output_dir = os.path.join(outdir, samplename, isotype, feature_dir)
+    os.makedirs(output_dir, exist_ok=True)
+    xtrain.to_csv(os.path.join(output_dir, 'Xtrain_CreateFeatures.csv'), sep="\t", index=False)
+    xtest.to_csv(os.path.join(output_dir, 'Xtest_CreateFeatures.csv'), sep="\t", index=False)
+
 
 if __name__ == '__main__':
-    try:
-        samplename = sys.argv[1]
-        file_name = sys.argv[2]
-        datadir = sys.argv[3]
-        outdir = sys.argv[4]
-        isotype = sys.argv[5]
-        new_features = 'featuresCreation'
-        os.makedirs(f'{outdir}/{samplename}/{isotype}/{new_features}', exist_ok=True)
-        main(samplename, file_name, datadir, outdir, isotype)
-    except IndexError:
+    if len(sys.argv) != 6:
         raise ValueError("Missing command-line arguments: samplename, file_name, datadir, outdir, isotype")
-    # samplename = 'BCR-Donor05-Pre_VAX1'
-    # file_name = 'ReAddClone.model2.SHM.txt'
-    # datadir = '/share/home/zhuyan/Ab_Vaccine/0.BulkData/0.Sample'
-    # outdir = '/share/home/xiaofanshu/project/zebrafish_mut_machine_l/231206_human_retain'
-    # isotype = 'IgA'
-    # new_features = 'featuresCreation'
-    # os.makedirs(f'{outdir}/{samplename}/{isotype}/{new_features}', exist_ok=True)
-    # main(samplename, file_name, datadir, outdir, isotype)
+    samplename, file_name, datadir, outdir, isotype = sys.argv[1:6]
+    main(samplename, file_name, datadir, outdir, isotype)
