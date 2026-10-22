@@ -21,8 +21,8 @@ NON_FEATURE_COLUMNS: Tuple[str, ...] = ('cons_id',)
 MIXALL_FILE = 'all_Xtrain_cat_Features.csv'
 XTRAIN_FILE = 'Xtrain_CreateFeatures.csv'
 XTEST_FILE = 'Xtest_CreateFeatures.csv'
-TRAIN_OUTPUT_FILE = 'train_CreateFeatures_OE_test.csv'
-TEST_OUTPUT_FILE = 'test_CreateFeatures_OE_test.csv'
+TRAIN_OUTPUT_FILE = 'train_CreateFeatures_OE.csv'
+TEST_OUTPUT_FILE = 'test_CreateFeatures_OE.csv'
 
 
 def reduce_mem_usage(df: pd.DataFrame, verbose: bool = True) -> pd.DataFrame:
