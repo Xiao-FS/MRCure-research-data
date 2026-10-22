@@ -1,16 +1,33 @@
-import sys
 import os
-import pandas as pd
+import sys
+from typing import List, Tuple
+
 import numpy as np
-import random
-from collections import Counter
-from sklearn.preprocessing import StandardScaler, OrdinalEncoder, OneHotEncoder
-from typing import Dict, List, Tuple, Union
+import pandas as pd
+from sklearn.preprocessing import OneHotEncoder, OrdinalEncoder
+
+DEFAULT_FEATURE_DIR = 'featuresCreation'
+
+CATEGORY_COLUMNS: List[str] = [
+    'base_loc_-4', 'base_loc_-3', 'base_loc_-2', 'base_loc_-1', 'base_loc_1',
+    'base_loc_2', 'base_loc_3', 'base_loc_4', 'ref_base', 'mut_base', 'Region',
+    'ref_base_f1', 'ref_base_r1', 'PosType', 'MutType',
+]
+
+CROSS_PAIR_COLUMNS: List[str] = ['ref_base', 'mut_base']
+
+NON_FEATURE_COLUMNS: Tuple[str, ...] = ('cons_id',)
+
+MIXALL_FILE = 'all_Xtrain_cat_Features.csv'
+XTRAIN_FILE = 'Xtrain_CreateFeatures.csv'
+XTEST_FILE = 'Xtest_CreateFeatures.csv'
+TRAIN_OUTPUT_FILE = 'train_CreateFeatures_OE_test.csv'
+TEST_OUTPUT_FILE = 'test_CreateFeatures_OE_test.csv'
+
 
 def reduce_mem_usage(df: pd.DataFrame, verbose: bool = True) -> pd.DataFrame:
-    """Optimize memory usage by converting numeric columns to smaller dtypes."""
     numerics = ['int16', 'int32', 'int64', 'float16', 'float32', 'float64']
-    start_mem = df.memory_usage().sum() / 1024**2
+    start_mem = df.memory_usage().sum() / 1024 ** 2
     for col in df.columns:
         col_type = df[col].dtypes
         if col_type in numerics:
@@ -32,93 +49,103 @@ def reduce_mem_usage(df: pd.DataFrame, verbose: bool = True) -> pd.DataFrame:
                     df[col] = df[col].astype(np.float32)
                 else:
                     df[col] = df[col].astype(np.float64)
-    end_mem = df.memory_usage().sum() / 1024**2
+    end_mem = df.memory_usage().sum() / 1024 ** 2
     if verbose:
         print(f'Mem. usage decreased to {end_mem:.2f} Mb ({100 * (start_mem - end_mem) / start_mem:.1f}% reduction)')
     return df
 
-def produce_oe_data(cat_xtrain: pd.DataFrame, cat_xtest: pd.DataFrame, category_cols: List[str]) -> pd.DataFrame:
-    """Apply ordinal encoding to categorical columns of training and test data."""
+
+def _make_one_hot_encoder() -> OneHotEncoder:
     try:
-        ord_enc = OrdinalEncoder()
-        ord_enc.fit(cat_xtrain)
-        x_test_oe = pd.DataFrame(ord_enc.transform(cat_xtest), columns=category_cols)
-        return x_test_oe
-    except Exception as e:
-        raise ValueError(f"Error in ordinal encoding: {str(e)}")
+        return OneHotEncoder(sparse_output=False)
+    except TypeError:
+        return OneHotEncoder(sparse=False)
 
-def get_two_se_cross_features(all_train: pd.DataFrame, xtest: pd.DataFrame) -> pd.DataFrame:
-    """Generate one-hot encoded cross-features by combining ref_base and mut_base."""
-    try:
-        all_train = all_train.copy()
-        xtest = xtest.copy()
-        all_train.columns = [col + '_' for col in all_train.columns]
-        xtest.columns = [col + '_' for col in xtest.columns]
-        cols = list(all_train.columns)
 
-        new_col = f'{cols[0]}{cols[1]}'
-        all_train[new_col] = all_train[cols[0]] + '*' + all_train[cols[1]]
-        xtest[new_col] = xtest[cols[0]] + '*' + xtest[cols[1]]
+def _get_feature_names(encoder: OneHotEncoder, columns: List[str]) -> List[str]:
+    if hasattr(encoder, 'get_feature_names'):
+        return list(encoder.get_feature_names(columns))
+    return [f'x0_{cat}' for cat in encoder.categories_[0]]
 
-        one_hot_cols = [new_col]
-        enc = OneHotEncoder(sparse=False)
-        enc.fit(all_train[one_hot_cols])
-        test_one_hot = enc.transform(xtest[one_hot_cols])
 
-        feature_names = enc.get_feature_names(one_hot_cols)
-        feature_names = [name.replace('x0', '').replace('_base', '') for name in feature_names]
-        feature_names = [name.replace('ref_mut__', '') for name in feature_names]
-        feature_names = [name.replace('*', '>') for name in feature_names]
-        return pd.DataFrame(test_one_hot, columns=feature_names)
-    except Exception as e:
-        raise ValueError(f"Error in generating cross-features: {str(e)}")
+def ordinal_encode(reference: pd.DataFrame, target: pd.DataFrame) -> pd.DataFrame:
+    encoder = OrdinalEncoder()
+    encoder.fit(reference)
+    encoded = encoder.transform(target)
+    return pd.DataFrame(encoded, columns=CATEGORY_COLUMNS)
 
-def main(samplename: str, outdir: str, isotype: str) -> None:
-    """Process input data to generate ordinal-encoded and one-hot encoded feature files."""
-    new_features = 'featuresCreation'
-    try:
-        all_train = pd.read_csv(f'{outdir}/mixall_from_ori/{isotype}/all_Xtrain_cat_Features.csv', sep='\t')
-        xtrain = pd.read_csv(f'{outdir}/{samplename}/{isotype}/{new_features}/Xtrain_CreateFeatures.csv', sep='\t')
-        xtest = pd.read_csv(f'{outdir}/{samplename}/{isotype}/{new_features}/Xtest_CreateFeatures.csv', sep='\t')
-    except FileNotFoundError as e:
-        raise FileNotFoundError(f"Input file not found: {str(e)}")
 
-    all_train_cross = all_train[['ref_base', 'mut_base']]
-    xtrain_cross = xtrain[['ref_base', 'mut_base']]
-    xtrain_cross2 = get_two_se_cross_features(all_train_cross, xtrain_cross)
+def build_cross_features(reference: pd.DataFrame, target: pd.DataFrame) -> pd.DataFrame:
+    ref = reference.copy()
+    tgt = target.copy()
+    ref.columns = [col + '_' for col in ref.columns]
+    tgt.columns = [col + '_' for col in tgt.columns]
+    cols = list(ref.columns)
 
-    all_train_cross = all_train[['ref_base', 'mut_base']]
-    xtest_cross = xtest[['ref_base', 'mut_base']]
-    xtest_cross2 = get_two_se_cross_features(all_train_cross, xtest_cross)
+    new_col = f'{cols[0]}{cols[1]}'
+    ref[new_col] = ref[cols[0]] + '*' + ref[cols[1]]
+    tgt[new_col] = tgt[cols[0]] + '*' + tgt[cols[1]]
 
-    category_cols = ['base_loc_-4', 'base_loc_-3', 'base_loc_-2', 'base_loc_-1', 'base_loc_1',
-                     'base_loc_2', 'base_loc_3', 'base_loc_4', 'ref_base', 'mut_base', 'Region',
-                     'ref_base_f1', 'ref_base_r1', 'PosType', 'MutType']
-    numeric_cols = list(set(xtrain.columns) - set(category_cols) - set(['cons_id']))
+    encoder = _make_one_hot_encoder()
+    encoder.fit(ref[[new_col]])
+    one_hot = encoder.transform(tgt[[new_col]])
 
-    cat_all_train = all_train[category_cols]
-    cat_xtrain = xtrain[category_cols]
-    cat_xtest = xtest[category_cols]
+    feature_names = _get_feature_names(encoder, [new_col])
+    feature_names = [name.replace('x0_', '').replace('_base', '') for name in feature_names]
+    feature_names = [name.replace('ref_mut__', '') for name in feature_names]
+    feature_names = [name.replace('*', '>') for name in feature_names]
+    return pd.DataFrame(one_hot, columns=feature_names)
 
-    x_train_oe = produce_oe_data(cat_all_train, cat_xtrain, category_cols)
-    x_test_oe = produce_oe_data(cat_all_train, cat_xtest, category_cols)
 
-    all_train_con_oe = pd.concat([xtrain[numeric_cols], x_train_oe, xtrain_cross2], axis=1)
-    all_test_con_oe = pd.concat([xtest[numeric_cols], x_test_oe, xtest_cross2], axis=1)
+def load_inputs(samplename: str, outdir: str, isotype: str,
+                feature_dir: str = DEFAULT_FEATURE_DIR) -> Tuple[pd.DataFrame, pd.DataFrame, pd.DataFrame]:
+    paths = {
+        'all_train': os.path.join(outdir, 'mixall_from_ori', isotype, MIXALL_FILE),
+        'xtrain': os.path.join(outdir, samplename, isotype, feature_dir, XTRAIN_FILE),
+        'xtest': os.path.join(outdir, samplename, isotype, feature_dir, XTEST_FILE),
+    }
+    for path in paths.values():
+        if not os.path.exists(path):
+            raise FileNotFoundError(f"Input file not found: {path}")
 
-    new_columns = sorted(list(all_train_con_oe.columns))
-    all_train_con_oe = all_train_con_oe[new_columns]
-    all_test_con_oe = all_test_con_oe[new_columns]
+    all_train = pd.read_csv(paths['all_train'], sep='\t')
+    xtrain = pd.read_csv(paths['xtrain'], sep='\t')
+    xtest = pd.read_csv(paths['xtest'], sep='\t')
+    return all_train, xtrain, xtest
 
-    all_train_con_oe2 = reduce_mem_usage(all_train_con_oe, verbose=True)
-    all_test_con_oe2 = reduce_mem_usage(all_test_con_oe, verbose=True)
 
-    output_dir = f'{outdir}/{samplename}/{isotype}/{new_features}'
-    all_train_con_oe2.to_csv(f'{output_dir}/train_CreateFeatures_OE_test.csv', sep='\t', index=False)
-    all_test_con_oe2.to_csv(f'{output_dir}/test_CreateFeatures_OE_test.csv', sep='\t', index=False)
+def main(samplename: str, outdir: str, isotype: str,
+         feature_dir: str = DEFAULT_FEATURE_DIR) -> None:
+    all_train, xtrain, xtest = load_inputs(samplename, outdir, isotype, feature_dir)
 
-    print('all_train_con_OE2', all_train_con_oe2.shape)
-    print('all_test_con_OE2', all_test_con_oe2.shape)
+    cross_reference = all_train[CROSS_PAIR_COLUMNS]
+    xtrain_cross = build_cross_features(cross_reference, xtrain[CROSS_PAIR_COLUMNS])
+    xtest_cross = build_cross_features(cross_reference, xtest[CROSS_PAIR_COLUMNS])
+
+    numeric_cols = [c for c in xtrain.columns
+                    if c not in CATEGORY_COLUMNS and c not in NON_FEATURE_COLUMNS]
+
+    x_train_oe = ordinal_encode(all_train[CATEGORY_COLUMNS], xtrain[CATEGORY_COLUMNS])
+    x_test_oe = ordinal_encode(all_train[CATEGORY_COLUMNS], xtest[CATEGORY_COLUMNS])
+
+    train_out = pd.concat([xtrain[numeric_cols], x_train_oe, xtrain_cross], axis=1)
+    test_out = pd.concat([xtest[numeric_cols], x_test_oe, xtest_cross], axis=1)
+
+    new_columns = sorted(list(train_out.columns))
+    train_out = train_out[new_columns]
+    test_out = test_out[new_columns]
+
+    train_out = reduce_mem_usage(train_out, verbose=True)
+    test_out = reduce_mem_usage(test_out, verbose=True)
+
+    output_dir = os.path.join(outdir, samplename, isotype, feature_dir)
+    os.makedirs(output_dir, exist_ok=True)
+    train_out.to_csv(os.path.join(output_dir, TRAIN_OUTPUT_FILE), sep='\t', index=False)
+    test_out.to_csv(os.path.join(output_dir, TEST_OUTPUT_FILE), sep='\t', index=False)
+
+    print('all_train_con_OE2', train_out.shape)
+    print('all_test_con_OE2', test_out.shape)
+
 
 if __name__ == '__main__':
     try:
@@ -128,8 +155,3 @@ if __name__ == '__main__':
         main(samplename, outdir, isotype)
     except IndexError:
         raise ValueError("Missing command-line arguments: samplename, outdir, isotype")
-    #samplename = 'BCR-Donor10-Pre_VAX1'
-    #outdir = '/share/home/xiaofanshu/project/zebrafish_mut_machine_l/231206_human_retain'
-    #isotype = 'IgA'
-    #main(samplename, outdir, isotype)
-
