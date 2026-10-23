@@ -53,7 +53,10 @@ def reduce_mem_usage(df: pd.DataFrame, verbose: bool = True) -> pd.DataFrame:
     if verbose:
         print(f'Mem. usage decreased to {end_mem:.2f} Mb ({100 * (start_mem - end_mem) / start_mem:.1f}% reduction)')
     return df
-
+def _column_sort_key(col: str) -> str:
+    if len(col) == 3 and col[1] == '>' and col[0] in 'ACGT' and col[2] in 'ACGT':
+        return f'ref_mut__{col[0]}*{col[2]}'
+    return col
 
 def _make_one_hot_encoder() -> OneHotEncoder:
     try:
@@ -131,7 +134,8 @@ def main(samplename: str, outdir: str, isotype: str,
     train_out = pd.concat([xtrain[numeric_cols], x_train_oe, xtrain_cross], axis=1)
     test_out = pd.concat([xtest[numeric_cols], x_test_oe, xtest_cross], axis=1)
 
-    new_columns = sorted(list(train_out.columns))
+    #new_columns = sorted(list(train_out.columns))
+    new_columns = sorted(train_out.columns, key=_column_sort_key)
     train_out = train_out[new_columns]
     test_out = test_out[new_columns]
 
