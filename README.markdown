@@ -26,7 +26,7 @@ conda activate my_env
 
 ## Pipeline Overview
 
-The pipeline consists of eight Python scripts, each performing a specific step in the analysis of antibody repertoire sequencing data. Below is a description of each script, including its purpose and usage.
+The pipeline consists of nine Python scripts, each performing a specific step in the analysis of antibody repertoire sequencing data. Below is a description of each script, including its purpose and usage.
 
 ### 1. Feature Extraction
 Extracts features from aligned consensus sequences and their constituent reads based on IMGT germline references. 
