@@ -145,6 +145,23 @@ python 7.Obtain_recalled_data.py samplename datadir outdir isotype
 **Output:**
 Recalled reads for further analysis.
 
+### 7.2. Recall Statistics
+Calculates recall statistics for uncertain datasets and filters recalled reads based on UMI group support.
+
+**Command:**
+```bash
+python 7.2Recall_statistics.py samplename recall_dir datadir isotype
+```
+
+**Arguments:**
+- `samplename`: Sample identifier.
+- `recall_dir`: Directory containing recalled and discarded read-ID files and for output.
+- `datadir`: Directory containing raw input data.
+- `isotype`: Antibody isotype.
+
+**Output:**
+Recall statistics and filtered recalled-read records.
+
 ### 8. Data Classification for Clonal Analysis
 Classifies recalled reads for clonal construction, handling singletons, uniform doubletons, and multitons, while excluding inconsistent doubletons.
 
